@@ -2,7 +2,7 @@ import os
 from dotenv import load_dotenv
 
 load_dotenv()
-
+DEXSCREENER_API_URL = "https://api.dexscreener.com"
 # =====================================
 # EARLY HUNTER AI 1.0
 # =====================================
