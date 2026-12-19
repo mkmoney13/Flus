@@ -1,0 +1,505 @@
+# ========================================
+# EARLY HUNTER AI 1.0
+# PAPER TRADING ENGINE
+# ========================================
+
+from decimal import Decimal, getcontext
+from datetime import datetime, timezone
+from copy import deepcopy
+from uuid import uuid4
+from threading import RLock
+
+from risk_manager import (
+    evaluate_trade,
+    safe_decimal,
+    market_data_is_fresh,
+    STARTING_CAPITAL,
+    STOP_LOSS_PERCENT,
+    MAX_DAILY_LOSS_PERCENT,
+    MAX_OPEN_POSITIONS,
+    MAX_TRADE_NOK
+)
+
+
+getcontext().prec = 40
+
+
+# ========================================
+# TRADING SETTINGS
+# ========================================
+
+PAPER_TRADING_ONLY = True
+
+TP1_PERCENT = Decimal("50")
+TP2_PERCENT = Decimal("100")
+TP3_PERCENT = Decimal("200")
+
+TP1_SELL = Decimal("0.30")
+TP2_SELL = Decimal("0.30")
+TP3_SELL = Decimal("0.20")
+
+TRAILING_STOP = Decimal("20")
+
+ZERO = Decimal("0")
+ONE = Decimal("1")
+HUNDRED = Decimal("100")
+
+
+# ========================================
+# TIME HELPERS
+# ========================================
+
+def utc_now():
+
+    return datetime.now(timezone.utc)
+
+
+def timestamp():
+
+    return utc_now().timestamp()
+
+
+# ========================================
+# PRICE CALCULATION
+# ========================================
+
+def price_change_percent(
+    entry_price,
+    current_price
+):
+
+    entry = safe_decimal(entry_price)
+    current = safe_decimal(current_price)
+
+    if entry is None or current is None:
+        return None
+
+    if entry <= 0 or current < 0:
+        return None
+
+    return (
+        (current - entry)
+        / entry
+        * HUNDRED
+    )
+
+
+# ========================================
+# NORMALIZE TOKEN IDENTITY
+# ========================================
+
+def token_key(chain, address):
+
+    if not isinstance(address, str):
+        return None
+
+    address = address.strip()
+
+    if not address:
+        return None
+
+    if chain == "ethereum":
+        address = address.lower()
+
+    if chain not in ("solana", "ethereum"):
+        return None
+
+    return f"{chain}:{address}"
+
+
+# ========================================
+# PAPER TRADING ENGINE
+# ========================================
+
+class PaperTradingEngine:
+
+    def __init__(self):
+
+        self.mode = "PAPER"
+
+        self.cash = STARTING_CAPITAL
+
+        self.positions = {}
+
+        self.history = []
+
+        self.closed_trades = []
+
+        self.day_start_equity = (
+            STARTING_CAPITAL
+        )
+
+        self.trading_day = utc_now().date()
+
+        self.daily_trades = 0
+
+        self.consecutive_losses = 0
+
+        self.last_loss_timestamp = None
+
+        self.daily_loss_locked = False
+
+        self.emergency_stop = False
+
+        self.trading_enabled = False
+
+        self.lock = RLock()
+
+    # ====================================
+    # ENABLE PAPER TRADING
+    # ====================================
+
+    def enable_trading(self):
+
+        with self.lock:
+
+            if not PAPER_TRADING_ONLY:
+                return False
+
+            if self.mode != "PAPER":
+                return False
+
+            if self.emergency_stop:
+                return False
+
+            if self.daily_loss_locked:
+                return False
+
+            self.trading_enabled = True
+
+            return True
+
+    # ====================================
+    # PAUSE NEW PURCHASES
+    # ====================================
+
+    def pause_trading(self):
+
+        with self.lock:
+
+            self.trading_enabled = False
+
+            return {
+                "status": "PAUSED",
+                "mode": "PAPER"
+            }
+
+    # ====================================
+    # EMERGENCY STOP
+    # ====================================
+
+    def activate_emergency_stop(self):
+
+        with self.lock:
+
+            self.emergency_stop = True
+
+            self.trading_enabled = False
+
+            return {
+
+                "status": "EMERGENCY_STOP",
+
+                "open_positions": len(
+                    self.positions
+                ),
+
+                "mode": "PAPER"
+
+            }
+
+    # ====================================
+    # PORTFOLIO VALUE
+    # ====================================
+
+    def exposure(self):
+
+        with self.lock:
+
+            return sum(
+
+                (
+                    position["amount"]
+                    * position["current_price_nok"]
+
+                    for position
+                    in self.positions.values()
+                ),
+
+                ZERO
+
+            )
+
+    def equity(self):
+
+        with self.lock:
+
+            return self.cash + self.exposure()
+
+    # ====================================
+    # CHECK MARKET DATA
+    # ====================================
+
+    def prices_are_fresh(self):
+
+        return all(
+
+            market_data_is_fresh(
+                position["market_timestamp"]
+            )
+
+            for position
+            in self.positions.values()
+
+        )
+
+    # ====================================
+    # DAILY LOSS CONTROL
+    # ====================================
+
+    def check_daily_loss(self):
+
+        with self.lock:
+
+            if self.day_start_equity <= ZERO:
+
+                self.daily_loss_locked = True
+
+                return True
+
+            loss = max(
+
+                ZERO,
+
+                self.day_start_equity
+                - self.equity()
+
+            )
+
+            loss_percent = (
+
+                loss
+                / self.day_start_equity
+                * HUNDRED
+
+            )
+
+            if (
+                loss_percent
+                >= MAX_DAILY_LOSS_PERCENT
+            ):
+
+                self.daily_loss_locked = True
+
+            return self.daily_loss_locked
+
+    # ====================================
+    # START NEW UTC DAY
+    # ====================================
+
+    def start_new_day(self):
+
+        with self.lock:
+
+            today = utc_now().date()
+
+            if today <= self.trading_day:
+                return False
+
+            if not self.prices_are_fresh():
+                return False
+
+            self.trading_day = today
+
+            self.day_start_equity = (
+                self.equity()
+            )
+
+            self.daily_trades = 0
+
+            self.daily_loss_locked = False
+
+            return True
+
+    # ====================================
+    # ESTIMATED OPEN RISK
+    # ====================================
+
+    def reserved_risk(self):
+
+        total = ZERO
+
+        for position in self.positions.values():
+
+            current_value = (
+
+                position["amount"]
+                * position["current_price_nok"]
+
+            )
+
+            stop_value = (
+
+                position["amount"]
+                * position["stop_price_nok"]
+
+            )
+
+            price_risk = max(
+
+                ZERO,
+
+                current_value - stop_value
+
+            )
+
+            estimated_exit_cost = (
+
+                position["exit_fee_nok"]
+
+                + current_value
+
+                * position["exit_slippage"]
+
+                / HUNDRED
+
+            )
+
+            total += (
+
+                price_risk
+                + estimated_exit_cost
+
+            )
+
+        return total
+
+    # ====================================
+    # ACCOUNT STATE FOR RISK MANAGER
+    # ====================================
+
+    def account_state(self):
+
+        with self.lock:
+
+            self.check_daily_loss()
+
+            verified = (
+
+                self.prices_are_fresh()
+
+                and self.trading_day
+                == utc_now().date()
+
+                and self.cash >= ZERO
+
+            )
+
+            return {
+
+                "mode": self.mode,
+
+                "trading_enabled":
+                    self.trading_enabled,
+
+                "emergency_stop":
+                    self.emergency_stop,
+
+                "account_verified":
+                    verified,
+
+                "leverage_enabled": False,
+
+                "equity_nok": self.equity(),
+
+                "available_cash_nok":
+                    self.cash,
+
+                "exposure_nok":
+                    self.exposure(),
+
+                "day_start_equity_nok":
+                    self.day_start_equity,
+
+                "reserved_risk_nok":
+                    self.reserved_risk(),
+
+                "daily_trades":
+                    self.daily_trades,
+
+                "open_positions":
+                    len(self.positions),
+
+                "consecutive_losses":
+                    self.consecutive_losses,
+
+                "last_loss_timestamp":
+                    self.last_loss_timestamp,
+
+                "daily_loss_locked":
+                    self.daily_loss_locked
+
+            }
+
+    # ====================================
+    # SIMULATED BUY
+    # ====================================
+
+    def buy(self, token, analysis):
+
+        with self.lock:
+
+            if (
+                not PAPER_TRADING_ONLY
+                or self.mode != "PAPER"
+            ):
+
+                return {
+                    "success": False,
+                    "reason": "Paper mode required"
+                }
+
+            if not isinstance(token, dict):
+
+                return {
+                    "success": False,
+                    "reason": "Invalid token"
+                }
+
+            market = deepcopy(token)
+
+            key = token_key(
+
+                market.get("chain"),
+
+                market.get("token_address")
+
+            )
+
+            if key is None:
+
+                return {
+                    "success": False,
+                    "reason": "Invalid token identity"
+                }
+
+            market["already_owned"] = (
+                key in self.positions
+            )
+
+            market["pending_order"] = False
+
+            fx_rate = safe_decimal(
+                market.get("usd_nok")
+            )
+
+            fee = safe_decimal(
+                market.get("buy_fee_nok")
+            )
+
+            exit_fee = safe_decimal(
+                market.get("exit_fee_nok")
+            )
+
+            slippage = safe_decimal(
+                market.get("slippage
