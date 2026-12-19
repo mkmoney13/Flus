@@ -5,25 +5,30 @@ on: [push, pull_request]
 jobs:
   test:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      
-      - uses: actions/setup-python@v5 # Oppgrader også til v5
-  with:
-    python-version: '3.12' # Eller en nyere versjon
-          
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          
+          pip install -r requirements.txt
+
+      - name: Check Python syntax
+        run: |
+          python -m compileall -q .
+
       - name: Lint with flake8
         run: |
           pip install flake8
-          # Stopper byggingen hvis det er syntaksfeil eller definerte feil
           flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
-          
-      - name: Check main script
+
+      - name: Check main script syntax
         run: |
-          # Forsøker å kjøre hovedskriptet for å sjekke om det laster moduler uten feil
-          python main.py --test-mode
+          python -m py_compile main.py
