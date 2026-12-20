@@ -605,4 +605,196 @@ def evaluate_trade(
         "daily_loss_locked"
     ) is not False:
 
-        reasons.append(
+                reasons.append(
+            "Daily trading is locked"
+        )
+
+    # ACCOUNT LIMITS
+
+    if open_positions >= MAX_OPEN_POSITIONS:
+        reasons.append("Maximum positions reached")
+
+    if daily_trades >= MAX_DAILY_TRADES:
+        reasons.append("Daily trade limit reached")
+
+    if exposure >= MAX_TOTAL_EXPOSURE:
+        reasons.append("Maximum exposure reached")
+
+    if cooldown_active(
+        consecutive_losses,
+        account.get("last_loss_timestamp")
+    ):
+        reasons.append("Loss cooldown active")
+
+    # TOKEN VALIDATION
+
+    chain = token.get("chain")
+    address = token.get("token_address")
+
+    if not isinstance(chain, str) or chain not in SUPPORTED_CHAINS:
+        reasons.append("Unsupported blockchain")
+
+    if not isinstance(address, str) or not address.strip():
+        reasons.append("Invalid token address")
+
+    if token.get("already_owned") is not False:
+        reasons.append("Token already owned or unknown")
+
+    if token.get("pending_order") is not False:
+        reasons.append("Pending order or unknown")
+
+    if not market_data_is_fresh(
+        token.get("market_timestamp")
+    ):
+        reasons.append("Expired or missing market data")
+
+    # SECURITY AND SCORING
+
+    score = safe_decimal(
+        analysis.get("hunter_score")
+    )
+
+    if score is None or not MIN_HUNTER_SCORE <= score <= 100:
+        reasons.append("Invalid or insufficient Hunter Score")
+
+    if analysis.get("safe_to_trade") is not True:
+        reasons.append("Security approval missing")
+
+    # MARKET VALIDATION
+
+    liquidity = safe_decimal(
+        token.get("liquidity_usd")
+    )
+
+    liquidity_drop = safe_decimal(
+        token.get("liquidity_drop_percent")
+    )
+
+    if liquidity is None or liquidity < MIN_LIQUIDITY_USD:
+        reasons.append("Insufficient liquidity")
+
+    if (
+        liquidity_drop is None
+        or liquidity_drop < 0
+        or liquidity_drop >= MAX_LIQUIDITY_DROP_PERCENT
+    ):
+        reasons.append("Liquidity drop unsafe or unknown")
+
+    price = safe_decimal(token.get("price_usd"))
+    fx_rate = safe_decimal(token.get("usd_nok"))
+
+    if price is None or price <= 0:
+        reasons.append("Invalid token price")
+
+    if fx_rate is None or fx_rate <= 0:
+        reasons.append("Invalid currency rate")
+
+    # FEES AND SLIPPAGE
+
+    buy_fee = safe_decimal(token.get("buy_fee_nok"))
+    exit_fee = safe_decimal(token.get("exit_fee_nok"))
+
+    slippage = safe_decimal(
+        token.get("slippage_percent")
+    )
+
+    exit_slippage = safe_decimal(
+        token.get("exit_slippage_percent")
+    )
+
+    if buy_fee is None or buy_fee < 0:
+        reasons.append("Invalid purchase fee")
+
+    if exit_fee is None or exit_fee < 0:
+        reasons.append("Invalid exit fee")
+
+    if (
+        slippage is None
+        or not 0 <= slippage <= MAX_SLIPPAGE_PERCENT
+    ):
+        reasons.append("Invalid purchase slippage")
+
+    if (
+        exit_slippage is None
+        or not 0 <= exit_slippage <= MAX_SLIPPAGE_PERCENT
+    ):
+        reasons.append("Invalid exit slippage")
+
+    if reasons:
+        return reject_trade(reasons)
+
+    # POSITION SIZE
+
+    budget = calculate_position_size(
+        equity,
+        cash,
+        exposure
+    )
+
+    amount = round_money(budget - buy_fee)
+
+    if amount < MIN_TRADE_NOK:
+        return reject_trade("Trade too small after fees")
+
+    if amount + buy_fee > cash:
+        return reject_trade("Insufficient available cash")
+
+    if amount + buy_fee > MAX_TRADE_NOK:
+        return reject_trade("Maximum trade amount exceeded")
+
+    if exposure + amount > MAX_TOTAL_EXPOSURE:
+        return reject_trade("Exposure limit exceeded")
+
+    # ESTIMATED LOSS INCLUDING COSTS
+
+    hundred = Decimal("100")
+
+    estimated_loss = (
+        amount * STOP_LOSS_PERCENT / hundred
+        + amount * slippage / hundred
+        + amount * exit_slippage / hundred
+        + buy_fee
+        + exit_fee
+    )
+
+    daily_budget = (
+        day_start * MAX_DAILY_LOSS_PERCENT / hundred
+    )
+
+    loss_so_far = max(
+        Decimal("0"),
+        day_start - equity
+    )
+
+    total_risk = (
+        loss_so_far
+        + reserved_risk
+        + estimated_loss
+    )
+
+    if total_risk >= daily_budget:
+        return reject_trade(
+            "Insufficient daily risk budget"
+        )
+
+    if estimated_loss >= amount:
+        return reject_trade(
+            "Trading costs or risk too high"
+        )
+
+    # FINAL PAPER TRADING APPROVAL
+
+    return {
+        "approved": True,
+        "mode": "PAPER",
+        "trade_amount_nok": str(amount),
+        "stop_loss_percent": str(STOP_LOSS_PERCENT),
+        "estimated_stop_loss_nok": str(estimated_loss),
+        "reasons": []
+    }
+
+
+# ========================================
+# END OF RISK_MANAGER.PY
+# EARLY HUNTER AI 1.0
+# ========================================
