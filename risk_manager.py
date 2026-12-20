@@ -601,11 +601,11 @@ def evaluate_trade(
             "Daily loss limit reached"
         )
 
-    if account.get(
+        if account.get(
         "daily_loss_locked"
     ) is not False:
 
-                reasons.append(
+        reasons.append(
             "Daily trading is locked"
         )
 
