@@ -834,3 +834,140 @@ class PaperTradingEngine:
     # ====================================
     # END OF PART 2 - SIMULATED SELL
     # ====================================
+
+    # ====================================
+    # PART 3 - MARKET PRICE AND STOP LOSS
+    # ====================================
+
+    def update_market_price(
+        self,
+        key,
+        market_price_nok
+    ):
+
+        with self.lock:
+
+            position = self.positions.get(key)
+
+            if position is None:
+                return {
+                    "success": False,
+                    "reason": "Position not found"
+                }
+
+            # Validate incoming market price
+
+            try:
+                price_nok = safe_decimal(
+                    market_price_nok
+                )
+
+                if (
+                    price_nok is None
+                    or not price_nok.is_finite()
+                    or price_nok <= ZERO
+                ):
+                    return {
+                        "success": False,
+                        "reason": "Invalid market price"
+                    }
+
+            except (ValueError, TypeError, ArithmeticError):
+                return {
+                    "success": False,
+                    "reason": "Price conversion failed"
+                }
+
+            # Read position values
+
+            entry_price = position["entry_price_nok"]
+            stop_price = position["stop_price_nok"]
+            highest_price = position["highest_price_nok"]
+
+            if entry_price <= ZERO:
+                return {
+                    "success": False,
+                    "reason": "Invalid entry price"
+                }
+
+            if stop_price <= ZERO:
+                return {
+                    "success": False,
+                    "reason": "Invalid stop price"
+                }
+
+            # Update current market price
+
+            position["current_price_nok"] = price_nok
+
+            position["last_price_update"] = timestamp()
+
+            # Register highest observed price
+
+            if price_nok > highest_price:
+
+                position["highest_price_nok"] = price_nok
+
+            # Calculate price change percentage
+
+            change_percent = (
+                (price_nok - entry_price)
+                / entry_price
+            ) * 100
+
+            position["price_change_percent"] = (
+                change_percent
+            )
+
+            # Calculate gross market value
+
+            market_value = (
+                position["amount"] * price_nok
+            )
+
+            position["market_value_nok"] = (
+                market_value
+            )
+
+            # Unrealized profit or loss
+            # Before exit fees and slippage
+
+            unrealized_pnl = (
+                market_value
+                - position["remaining_cost_nok"]
+            )
+
+            position["unrealized_pnl_nok"] = (
+                unrealized_pnl
+            )
+
+            # Automatic stop loss
+
+            if price_nok <= stop_price:
+
+                return self.sell(
+                    key,
+                    reason="STOP_LOSS_TRIGGERED"
+                )
+
+            # Price update completed
+
+            return {
+                "success": True,
+                "action": "HOLD",
+                "key": key,
+                "current_price_nok": str(price_nok),
+                "highest_price_nok": str(
+                    position["highest_price_nok"]
+                ),
+                "stop_price_nok": str(stop_price),
+                "change_percent": str(change_percent),
+                "market_value_nok": str(market_value),
+                "unrealized_pnl_nok": str(
+                    unrealized_pnl
+                )
+            }
+
+    # ====================================
+    # END OF PART 3 - MARKET PRICE
+    # ====================================
