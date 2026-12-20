@@ -663,3 +663,174 @@ class PaperTradingEngine:
     # ====================================
     # END OF PART 1 - SIMULATED BUY
     # ====================================
+
+    # ====================================
+    # PART 2 - SIMULATED SELL
+    # ====================================
+
+    def sell(
+        self,
+        key,
+        amount=None,
+        reason="MANUAL_SELL"
+    ):
+
+        with self.lock:
+
+            if (
+                not PAPER_TRADING_ONLY
+                or self.mode != "PAPER"
+            ):
+                return {
+                    "success": False,
+                    "reason": "Paper mode required"
+                }
+
+            if not isinstance(key, str):
+                return {
+                    "success": False,
+                    "reason": "Invalid position key"
+                }
+
+            position = self.positions.get(key)
+
+            if position is None:
+                return {
+                    "success": False,
+                    "reason": "Position not found"
+                }
+
+            if not market_data_is_fresh(
+                position["market_timestamp"]
+            ):
+                return {
+                    "success": False,
+                    "reason": "Expired market price"
+                }
+
+            self.start_new_day()
+
+            available = position["amount"]
+
+            if amount is None:
+                quantity = available
+            else:
+                quantity = safe_decimal(amount)
+
+            if (
+                quantity is None
+                or quantity <= ZERO
+                or quantity > available
+            ):
+                return {
+                    "success": False,
+                    "reason": "Invalid sell quantity"
+                }
+
+            price = position["current_price_nok"]
+            fee = position["exit_fee_nok"]
+            slippage = position["exit_slippage"]
+
+            if (
+                price < ZERO
+                or fee < ZERO
+                or not ZERO <= slippage < HUNDRED
+            ):
+                return {
+                    "success": False,
+                    "reason": "Invalid exit data"
+                }
+
+            exit_price = price * (
+                ONE - slippage / HUNDRED
+            )
+
+            gross = quantity * exit_price
+            net = gross - fee
+
+            if self.cash + net < ZERO:
+                return {
+                    "success": False,
+                    "reason": "Insufficient cash for exit fee"
+                }
+
+            full_exit = quantity == available
+
+            remaining_cost = position[
+                "remaining_cost_nok"
+            ]
+
+            if full_exit:
+                cost = remaining_cost
+            else:
+                cost = (
+                    remaining_cost
+                    * quantity
+                    / available
+                )
+
+            profit = net - cost
+            sold_at = timestamp()
+
+            self.cash += net
+
+            position["amount"] -= quantity
+            position["remaining_cost_nok"] -= cost
+            position["realized_pnl_nok"] += profit
+            position["total_received_nok"] += net
+
+            event = {
+                "type": "SELL",
+                "mode": "PAPER",
+                "trade_id": position["trade_id"],
+                "key": key,
+                "symbol": position["symbol"],
+                "timestamp": sold_at,
+                "reason": reason,
+                "amount": quantity,
+                "price_nok": exit_price,
+                "gross_nok": gross,
+                "fee_nok": fee,
+                "net_received_nok": net,
+                "cost_basis_nok": cost,
+                "profit_nok": profit,
+                "full_exit": full_exit
+            }
+
+            self.history.append(event)
+
+            if full_exit:
+
+                total_profit = position[
+                    "realized_pnl_nok"
+                ]
+
+                position["closed_at"] = sold_at
+                position["close_reason"] = reason
+
+                self.closed_trades.append(
+                    deepcopy(position)
+                )
+
+                del self.positions[key]
+
+                if total_profit < ZERO:
+                    self.consecutive_losses += 1
+                    self.last_loss_timestamp = sold_at
+                else:
+                    self.consecutive_losses = 0
+
+            self.check_daily_loss()
+
+            return {
+                "success": True,
+                "mode": "PAPER",
+                "action": "SELL",
+                "event": deepcopy(event),
+                "remaining_amount": position["amount"],
+                "cash_remaining_nok": self.cash
+            }
+
+    # ====================================
+    # END OF PART 2 - SIMULATED SELL
+    # ====================================
