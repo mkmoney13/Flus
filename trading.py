@@ -497,9 +497,169 @@ class PaperTradingEngine:
                 market.get("buy_fee_nok")
             )
 
-            exit_fee = safe_decimal(
-                market.get("exit_fee_nok")
+                        slippage = safe_decimal(
+                market.get("slippage_percent")
             )
 
-            slippage = safe_decimal(
-                market.get("slippage
+            exit_slippage = safe_decimal(
+                market.get("exit_slippage_percent")
+            )
+
+            price_usd = safe_decimal(
+                market.get("price_usd")
+            )
+
+            if market["already_owned"]:
+                return {
+                    "success": False,
+                    "reason": "Token already owned"
+            
+                }
+
+            self.start_new_day()
+
+            account = self.account_state()
+
+            decision = evaluate_trade(
+                account,
+                market,
+                analysis
+            )
+
+            if (
+                not isinstance(decision, dict)
+                or decision.get("approved") is not True
+                or decision.get("mode") != "PAPER"
+            ):
+                reasons = (
+                    decision.get("reasons", [])
+                    if isinstance(decision, dict)
+                    else []
+                )
+
+                return {
+                    "success": False,
+                    "reason": "Risk manager rejected trade",
+                    "reasons": reasons
+                }
+
+            investment = safe_decimal(
+                decision.get("trade_amount_nok")
+            )
+
+            values = [
+                investment,
+                price_usd,
+                fx_rate,
+                fee,
+                exit_fee,
+                slippage,
+                exit_slippage
+            ]
+
+            if any(value is None for value in values):
+                return {
+                    "success": False,
+                    "reason": "Invalid trading values"
+                }
+
+            total_cost = investment + fee
+
+            if (
+                investment <= ZERO
+                or total_cost > MAX_TRADE_NOK
+                or total_cost > self.cash
+                or len(self.positions) >= MAX_OPEN_POSITIONS
+                or self.daily_loss_locked
+                or self.emergency_stop
+                or not self.trading_enabled
+            ):
+                return {
+                    "success": False,
+                    "reason": "Purchase limits exceeded"
+                }
+
+            market_price = price_usd * fx_rate
+
+            entry_price = market_price * (
+                ONE + slippage / HUNDRED
+            )
+
+            if entry_price <= ZERO:
+                return {
+                    "success": False,
+                    "reason": "Invalid entry price"
+                }
+
+            quantity = investment / entry_price
+
+            stop_price = entry_price * (
+                ONE - STOP_LOSS_PERCENT / HUNDRED
+            )
+
+            trade_id = str(uuid4())
+            opened_at = timestamp()
+
+            position = {
+                "trade_id": trade_id,
+                "key": key,
+                "chain": market["chain"],
+                "token_address": market["token_address"],
+                "symbol": market.get("symbol", "UNKNOWN"),
+                "opened_at": opened_at,
+                "entry_price_nok": entry_price,
+                "current_price_nok": market_price,
+                "highest_price_nok": market_price,
+                "stop_price_nok": stop_price,
+                "amount": quantity,
+                "original_amount": quantity,
+                "investment_nok": investment,
+                "total_cost_nok": total_cost,
+                "remaining_cost_nok": total_cost,
+                "buy_fee_nok": fee,
+                "exit_fee_nok": exit_fee,
+                "exit_slippage": exit_slippage,
+                "market_timestamp": market["market_timestamp"],
+                "hunter_score": safe_decimal(
+                    analysis.get("hunter_score")
+                ),
+                "tp1_done": False,
+                "tp2_done": False,
+                "tp3_done": False,
+                "trailing_active": False,
+                "moonbag": False,
+                "realized_pnl_nok": ZERO,
+                "total_received_nok": ZERO
+            }
+
+            self.cash -= total_cost
+            self.positions[key] = position
+            self.daily_trades += 1
+
+            self.history.append({
+                "type": "BUY",
+                "mode": "PAPER",
+                "trade_id": trade_id,
+                "key": key,
+                "timestamp": opened_at,
+                "amount": quantity,
+                "price_nok": entry_price,
+                "fee_nok": fee,
+                "total_cost_nok": total_cost
+            })
+
+            self.check_daily_loss()
+
+            return {
+                "success": True,
+                "mode": "PAPER",
+                "action": "BUY",
+                "trade_id": trade_id,
+                "key": key,
+                "position": deepcopy(position),
+                "cash_remaining_nok": self.cash
+            }
+
+    # ====================================
+    # END OF PART 1 - SIMULATED BUY
+    # ====================================
