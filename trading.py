@@ -1092,3 +1092,106 @@ class PaperTradingEngine:
     # ====================================
     # END OF PART 4B - AUTOMATIC TAKE PROFIT
     # ====================================
+
+       # ====================================
+    # PART 4C - TRAILING STOP AND MOONBAG
+    # ====================================
+
+    def check_trailing_stop(self, key):
+
+        from decimal import Decimal, InvalidOperation
+
+        with self.lock:
+
+            position = self.positions.get(key)
+
+            if not position:
+                return {
+                    "success": False,
+                    "reason": "Position not found"
+                }
+
+            # Activate only after TP3
+            if not position.get("tp3_done", False):
+                return {
+                    "success": True,
+                    "trailing_active": False
+                }
+
+            try:
+                current_price = Decimal(
+                    str(position.get("current_price_nok"))
+                )
+
+                if (
+                    not current_price.is_finite()
+                    or current_price <= Decimal("0")
+                ):
+                    return {
+                        "success": False,
+                        "reason": "Invalid current price"
+                    }
+
+                if position.get("trailing_active", False):
+                    peak_price = Decimal(
+                        str(position.get("trailing_peak_nok"))
+                    )
+                else:
+                    peak_price = current_price
+
+                if (
+                    not peak_price.is_finite()
+                    or peak_price <= Decimal("0")
+                ):
+                    return {
+                        "success": False,
+                        "reason": "Invalid trailing peak"
+                    }
+
+            except (InvalidOperation, ValueError, TypeError):
+                return {
+                    "success": False,
+                    "reason": "Invalid trailing price data"
+                }
+
+            # Activate moonbag
+            position["moonbag"] = True
+            position["trailing_active"] = True
+
+            # Update highest price after activation
+            peak_price = max(
+                peak_price,
+                current_price
+            )
+
+            position["trailing_peak_nok"] = peak_price
+
+            # 20 percent trailing stop
+            trailing_percent = Decimal("0.20")
+
+            trailing_price = peak_price * (
+                Decimal("1") - trailing_percent
+            )
+
+            position["trailing_stop_nok"] = trailing_price
+
+            # Sell remaining simulated position
+            if current_price <= trailing_price:
+
+                return self.sell(
+                    key,
+                    reason="TRAILING_STOP_TRIGGERED"
+                )
+
+            return {
+                "success": True,
+                "trailing_active": True,
+                "moonbag": True,
+                "current_price_nok": str(current_price),
+                "trailing_peak_nok": str(peak_price),
+                "trailing_stop_nok": str(trailing_price)
+            }
+
+    # ====================================
+    # END OF PART 4C - TRAILING STOP
+    # ====================================
