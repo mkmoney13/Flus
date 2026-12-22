@@ -971,3 +971,124 @@ class PaperTradingEngine:
     # ====================================
     # END OF PART 3 - MARKET PRICE
     # ====================================
+
+    # ====================================
+    # PART 4B - AUTOMATIC TAKE PROFIT
+    # ====================================
+
+    def check_take_profit(self, key):
+
+        from decimal import Decimal
+
+        with self.lock:
+
+            position = self.positions.get(key)
+
+            if not position:
+                return {
+                    "success": False,
+                    "reason": "Position not found"
+                }
+
+            entry_price = safe_decimal(
+                position["entry_price_nok"]
+            )
+
+            current_price = safe_decimal(
+                position["current_price_nok"]
+            )
+
+            original_amount = safe_decimal(
+                position["original_amount"]
+            )
+
+            values = (
+                entry_price,
+                current_price,
+                original_amount
+            )
+
+            if any(
+                value is None
+                or not value.is_finite()
+                or value <= ZERO
+                for value in values
+            ):
+                return {
+                    "success": False,
+                    "reason": "Invalid position data"
+                }
+
+            targets = (
+                (
+                    "tp1_done",
+                    Decimal("1.50"),
+                    Decimal("0.30"),
+                    "TAKE_PROFIT_1"
+                ),
+                (
+                    "tp2_done",
+                    Decimal("2.00"),
+                    Decimal("0.30"),
+                    "TAKE_PROFIT_2"
+                ),
+                (
+                    "tp3_done",
+                    Decimal("3.00"),
+                    Decimal("0.20"),
+                    "TAKE_PROFIT_3"
+                )
+            )
+
+            completed = []
+
+            for flag, multiplier, fraction, reason in targets:
+
+                position = self.positions.get(key)
+
+                if not position:
+                    break
+
+                if position[flag]:
+                    continue
+
+                target_price = entry_price * multiplier
+
+                if current_price < target_price:
+                    break
+
+                sell_amount = original_amount * fraction
+
+                result = self.sell(
+                    key,
+                    amount=sell_amount,
+                    reason=reason
+                )
+
+                if not result.get("success", False):
+                    return {
+                        "success": False,
+                        "reason": result.get(
+                            "reason",
+                            "Take profit sale failed"
+                        ),
+                        "completed": completed
+                    }
+
+                completed.append(reason)
+
+                position = self.positions.get(key)
+
+                if not position:
+                    break
+
+                position[flag] = True
+
+            return {
+                "success": True,
+                "completed": completed
+            }
+
+    # ====================================
+    # END OF PART 4B - AUTOMATIC TAKE PROFIT
+    # ====================================
