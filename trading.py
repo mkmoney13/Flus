@@ -900,7 +900,12 @@ class PaperTradingEngine:
 
             position["current_price_nok"] = price_nok
 
-            position["last_price_update"] = timestamp()
+            update_time = timestamp()
+
+            position["market_timestamp"] = update_time
+            position["last_price_update"] = update_time
+
+          
 
             # Register highest observed price
 
