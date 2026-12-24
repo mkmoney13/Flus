@@ -9,7 +9,7 @@ from copy import deepcopy
 from uuid import uuid4
 from threading import RLock
 
-from risk_manager import (
+from risk_manager import ( 
     evaluate_trade,
     safe_decimal,
     market_data_is_fresh,
