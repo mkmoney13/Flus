@@ -595,7 +595,7 @@ def evaluate_trade(
             "Unable to calculate daily loss"
         )
 
-        if daily_loss >= MAX_DAILY_LOSS_PERCENT:
+    if daily_loss >= MAX_DAILY_LOSS_PERCENT:
 
         reasons.append(
             "Daily loss limit reached"
